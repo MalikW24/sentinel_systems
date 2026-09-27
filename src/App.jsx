@@ -5,12 +5,16 @@ import './App.css';
 
 function App() {
   const houstonCenter = [29.7604, -95.3698];
+  const houstonBounds = [
+  [29.45, -95.85], // Southwest corner
+  [30.15, -94.95], // Northeast corner
+];
 
   const [userLocation, setUserLocation] = useState(null);
   const [destinationText, setDestinationText] = useState('');
   const [destinationPin, setDestinationPin] = useState(null);
   const [routePoints, setRoutePoints] = useState(null);
-
+  
   useEffect(() => {
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
@@ -111,9 +115,12 @@ function App() {
       </div>
 
       <div style={{ flex: 1 }}>
-        <MapContainer
+       <MapContainer
           center={userLocation}
-          zoom={11}
+          zoom={12}
+          minZoom={10}
+          maxBounds={houstonBounds}
+          maxBoundsViscosity={1.0}
           style={{ height: '100%', width: '100%' }}
         >
           <TileLayer
