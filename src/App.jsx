@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { MapContainer, TileLayer, Marker, Polyline, Popup } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Polyline, Popup, CircleMarker } from 'react-leaflet';
+import { harveyMarks } from './harveyData';
 import 'leaflet/dist/leaflet.css';
 import './App.css';
 
@@ -40,7 +41,11 @@ function App() {
   if (risk === 'medium') return '#f59e0b'; // orange
   return '#eab308';                        // yellow (low)
 }
-  
+  function harveyColor(feet) {
+  if (feet >= 3) return '#e02424';  // red: deep water
+  if (feet >= 1) return '#f59e0b';  // orange: moderate
+  return '#eab308';                 // yellow: shallow
+}
   useEffect(() => {
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
@@ -159,7 +164,6 @@ function App() {
             <Polyline positions={routePoints} color="blue" weight={5} />
           )}
          {routePoints && floodedSegments.map((segment) => (
-         {floodedSegments.map((segment) => (
   <Polyline
     key={segment.id}
     positions={segment.points}
@@ -171,6 +175,22 @@ function App() {
       Risk level: {segment.risk}
     </Popup>
   </Polyline>
+))}
+         {routePoints && harveyMarks.map((m) => (
+  <CircleMarker
+    key={m.id}
+    center={[m.lat, m.lng]}
+    radius={7}
+    pathOptions={{ color: harveyColor(m.heightAboveGround) }}
+  >
+    <Popup>
+      <strong>Harvey high-water mark</strong>
+      <br />
+      {m.place}
+      <br />
+      Water height above ground: {m.heightAboveGround} ft
+    </Popup>
+  </CircleMarker>
 ))}
         </MapContainer>
       </div>
