@@ -1,8 +1,31 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { MapContainer, TileLayer, Marker, Polyline, Popup, CircleMarker } from 'react-leaflet';
 import { harveyMarks } from './harveyData';
 import 'leaflet/dist/leaflet.css';
 import './App.css';
+
+const NEAR_METERS = 150; // how close a flood mark must be to count as "on your route"
+
+// Shortest distance in meters from a point to the route line
+function distanceToRouteMeters(point, route) {
+  const mPerDegLat = 111320;
+  const mPerDegLng = 111320 * Math.cos((point[0] * Math.PI) / 180);
+  let best = Infinity;
+  for (let i = 0; i < route.length - 1; i++) {
+    const ax = (route[i][1] - point[1]) * mPerDegLng;
+    const ay = (route[i][0] - point[0]) * mPerDegLat;
+    const bx = (route[i + 1][1] - point[1]) * mPerDegLng;
+    const by = (route[i + 1][0] - point[0]) * mPerDegLat;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    let t = lenSq === 0 ? 0 : -(ax * dx + ay * dy) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+    const d = Math.hypot(ax + t * dx, ay + t * dy);
+    if (d < best) best = d;
+  }
+  return best;
+}
 
 function App() {
   const houstonCenter = [29.7604, -95.3698];
@@ -15,32 +38,7 @@ function App() {
   const [destinationText, setDestinationText] = useState('');
   const [destinationPin, setDestinationPin] = useState(null);
   const [routePoints, setRoutePoints] = useState(null);
-  const [floodedSegments] = useState([
-  {
-    id: 'seg-1',
-    name: 'Buffalo Bayou near Shepherd Dr',
-    risk: 'high',
-    points: [
-      [29.7605, -95.4102],
-      [29.7592, -95.4078],
-    ],
-  },
-  {
-    id: 'seg-2',
-    name: 'Brays Bayou at Main St',
-    risk: 'medium',
-    points: [
-      [29.7024, -95.3901],
-      [29.7008, -95.3872],
-    ],
-  },
-]);
 
-  function riskColor(risk) {
-  if (risk === 'high') return '#e02424';   // red
-  if (risk === 'medium') return '#f59e0b'; // orange
-  return '#eab308';                        // yellow (low)
-}
   function harveyColor(feet) {
   if (feet >= 3) return '#e02424';  // red: deep water
   if (feet >= 1) return '#f59e0b';  // orange: moderate
@@ -88,6 +86,19 @@ function App() {
     }
   }
 
+  const nearbyMarks = useMemo(() => {
+  if (!routePoints) return [];
+  return harveyMarks.filter(
+    (m) => distanceToRouteMeters([m.lat, m.lng], routePoints) <= NEAR_METERS
+  );
+}, [routePoints]);
+
+const deepest =
+  nearbyMarks.length > 0
+    ? Math.max(...nearbyMarks.map((m) => m.heightAboveGround))
+    : 0;
+const riskLabel = deepest >= 3 ? 'High' : deepest >= 1 ? 'Moderate' : 'Low';
+  
   async function getRoute(start, end) {
     const url = `https://router.project-osrm.org/route/v1/driving/${start[1]},${start[0]};${end[1]},${end[0]}?overview=full&geometries=geojson`;
 
@@ -145,6 +156,51 @@ function App() {
         </button>
       </div>
 
+      <div
+  style={{
+    padding: '6px 10px',
+    background: '#333',
+    color: '#eee',
+    fontSize: '13px',
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: '16px',
+  }}
+>
+  <span><span style={{ color: '#e02424' }}>●</span> 3+ ft of water</span>
+  <span><span style={{ color: '#f59e0b' }}>●</span> 1–3 ft</span>
+  <span><span style={{ color: '#eab308' }}>●</span> under 1 ft</span>
+  <span style={{ opacity: 0.8 }}>
+    Hurricane Harvey (2017) high-water marks, demonstration data
+  </span>
+</div>
+
+{routePoints && (
+  <div
+    style={{
+      padding: '10px',
+      background: nearbyMarks.length > 0 ? '#7f1d1d' : '#14532d',
+      color: '#fff',
+      fontSize: '15px',
+    }}
+  >
+    {nearbyMarks.length > 0 ? (
+      <>
+        <strong>⚠ Flood warning (historical):</strong> {nearbyMarks.length}{' '}
+        Hurricane Harvey high-water mark{nearbyMarks.length === 1 ? '' : 's'}{' '}
+        within {NEAR_METERS} m of your route, up to {deepest.toFixed(1)} ft
+        above ground. Risk: {riskLabel}. Consider an alternate route and check
+        current conditions before you go.
+      </>
+    ) : (
+      <>
+        No recorded Harvey high-water marks within {NEAR_METERS} m of this
+        route. This does not guarantee the route is dry.
+      </>
+    )}
+  </div>
+)}
+      
       <div style={{ flex: 1 }}>
        <MapContainer
           center={userLocation}
@@ -163,19 +219,7 @@ function App() {
           {routePoints && (
             <Polyline positions={routePoints} color="blue" weight={5} />
           )}
-         {routePoints && floodedSegments.map((segment) => (
-  <Polyline
-    key={segment.id}
-    positions={segment.points}
-    pathOptions={{ color: riskColor(segment.risk), weight: 6 }}
-  >
-    <Popup>
-      <strong>{segment.name}</strong>
-      <br />
-      Risk level: {segment.risk}
-    </Popup>
-  </Polyline>
-))}
+         
          {routePoints && harveyMarks.map((m) => (
   <CircleMarker
     key={m.id}
