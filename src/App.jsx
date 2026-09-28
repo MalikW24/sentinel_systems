@@ -158,6 +158,8 @@ function App() {
           {routePoints && (
             <Polyline positions={routePoints} color="blue" weight={5} />
           )}
+         
+         {routePoints && floodedSegments.map((segment) => (
          {floodedSegments.map((segment) => (
   <Polyline
     key={segment.id}
