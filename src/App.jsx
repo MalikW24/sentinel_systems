@@ -158,6 +158,19 @@ function App() {
           {routePoints && (
             <Polyline positions={routePoints} color="blue" weight={5} />
           )}
+         {floodedSegments.map((segment) => (
+  <Polyline
+    key={segment.id}
+    positions={segment.points}
+    pathOptions={{ color: riskColor(segment.risk), weight: 6 }}
+  >
+    <Popup>
+      <strong>{segment.name}</strong>
+      <br />
+      Risk level: {segment.risk}
+    </Popup>
+  </Polyline>
+))}
         </MapContainer>
       </div>
     </div>
