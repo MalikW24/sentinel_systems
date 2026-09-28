@@ -14,6 +14,26 @@ function App() {
   const [destinationText, setDestinationText] = useState('');
   const [destinationPin, setDestinationPin] = useState(null);
   const [routePoints, setRoutePoints] = useState(null);
+  const [floodedSegments] = useState([
+  {
+    id: 'seg-1',
+    name: 'Buffalo Bayou near Shepherd Dr',
+    risk: 'high',
+    points: [
+      [29.7605, -95.4102],
+      [29.7592, -95.4078],
+    ],
+  },
+  {
+    id: 'seg-2',
+    name: 'Brays Bayou at Main St',
+    risk: 'medium',
+    points: [
+      [29.7024, -95.3901],
+      [29.7008, -95.3872],
+    ],
+  },
+]);
   
   useEffect(() => {
     if (navigator.geolocation) {
