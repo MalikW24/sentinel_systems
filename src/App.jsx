@@ -3,6 +3,16 @@ import { MapContainer, TileLayer, Marker, Polyline, Popup, CircleMarker } from '
 import { harveyMarks } from './harveyData';
 import 'leaflet/dist/leaflet.css';
 import './App.css';
+import L from 'leaflet';
+import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
+import markerIcon from 'leaflet/dist/images/marker-icon.png';
+import markerShadow from 'leaflet/dist/images/marker-shadow.png';
+delete L.Icon.Default.prototype._getIconUrl;
+L.Icon.Default.mergeOptions({
+  iconRetinaUrl: markerIcon2x,
+  iconUrl: markerIcon,
+  shadowUrl: markerShadow,
+});
 
 const NEAR_METERS = 150; // how close a flood mark must be to count as "on your route"
 
