@@ -34,6 +34,12 @@ function App() {
     ],
   },
 ]);
+
+  function riskColor(risk) {
+  if (risk === 'high') return '#e02424';   // red
+  if (risk === 'medium') return '#f59e0b'; // orange
+  return '#eab308';                        // yellow (low)
+}
   
   useEffect(() => {
     if (navigator.geolocation) {
