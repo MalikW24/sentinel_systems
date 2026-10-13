@@ -49,9 +49,9 @@ function App() {
   const [destinationPin, setDestinationPin] = useState(null);
   const [routePoints, setRoutePoints] = useState(null);
 
-  function harveyColor(feet) {
+ function harveyColor(feet) {
   if (feet >= 3) return '#e02424';  // red: deep water
-  if (feet >= 1) return '#f59e0b';  // orange: moderate
+  if (feet >= 1) return '#ea580c';  // orange: moderate
   return '#eab308';                 // yellow: shallow
 }
   useEffect(() => {
@@ -178,7 +178,7 @@ const riskLabel = deepest >= 3 ? 'High' : deepest >= 1 ? 'Moderate' : 'Low';
   }}
 >
   <span><span style={{ color: '#e02424' }}>●</span> 3+ ft of water</span>
-  <span><span style={{ color: '#f59e0b' }}>●</span> 1–3 ft</span>
+  <span><span style={{ color: '#ea580c' }}>●</span> 1–3 ft</span>
   <span><span style={{ color: '#eab308' }}>●</span> under 1 ft</span>
   <span style={{ opacity: 0.8 }}>
     Hurricane Harvey (2017) high-water marks, demonstration data
