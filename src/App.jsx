@@ -49,6 +49,28 @@ async function fetchFloodAlerts(route) {
   return [...byId.values()];
 }
 
+const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
+
+const demoAlert = {
+  id: 'demo-1',
+  type: 'Feature',
+  geometry: {
+    type: 'Polygon',
+    coordinates: [[
+      [-95.40, 29.74],
+      [-95.34, 29.74],
+      [-95.34, 29.78],
+      [-95.40, 29.78],
+      [-95.40, 29.74],
+    ]],
+  },
+  properties: {
+    event: 'Flash Flood Warning (DEMO)',
+    headline: 'DEMO ONLY: not a real alert',
+    areaDesc: 'Downtown Houston (demo area)',
+  },
+};
+
 function App() {
   const houstonCenter = [29.7604, -95.3698];
   const houstonBounds = [
@@ -83,14 +105,18 @@ function App() {
     }
   }, []);
 
-  // Re-check live NWS alerts whenever a new route is drawn
+  // Re-check live NWS alerts whenever a new route is drawn (includes DEMO)
   useEffect(() => {
-    if (!routePoints) {
-      setFloodAlerts([]);
-      return;
-    }
-    fetchFloodAlerts(routePoints).then(setFloodAlerts);
-  }, [routePoints]);
+  if (DEMO) {
+    setFloodAlerts(routePoints ? [demoAlert] : []);
+    return;
+  }
+  if (!routePoints) {
+    setFloodAlerts([]);
+    return;
+  }
+  fetchFloodAlerts(routePoints).then(setFloodAlerts);
+}, [routePoints]);
 
   async function handleSearch() {
     const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
