@@ -13,30 +13,69 @@ L.Icon.Default.mergeOptions({
   shadowUrl: markerShadow,
 });
 
-// ---------- Demo mode: add ?demo=1 to the URL to simulate an alert ----------
-const DEMO = new URLSearchParams(window.location.search).get('demo') === '1';
+// ---------- Demo mode ----------
+// Add to the URL:  ?demo=1 or ?demo=warning (red) | ?demo=watch (orange) | ?demo=advisory (yellow)
+const DEMO_PARAM = new URLSearchParams(window.location.search).get('demo');
+const DEMO = DEMO_PARAM !== null;
+const demoEvent =
+  DEMO_PARAM === 'watch'
+    ? 'Flood Watch (DEMO)'
+    : DEMO_PARAM === 'advisory'
+    ? 'Flood Advisory (DEMO)'
+    : 'Flash Flood Warning (DEMO)';
 
-const demoAlert = {
-  id: 'demo-1',
-  type: 'Feature',
-  geometry: {
-    type: 'Polygon',
-    coordinates: [[
-      [-95.40, 29.74],
-      [-95.34, 29.74],
-      [-95.34, 29.78],
-      [-95.40, 29.78],
-      [-95.40, 29.74],
-    ]],
-  },
-  properties: {
-    event: 'Flash Flood Warning (DEMO)',
-    headline: 'DEMO ONLY: not a real alert',
-    areaDesc: 'Downtown Houston (demo area)',
-  },
-};
+// Demo only: place a small alert box on the part of the fastest route that is
+// farthest from the alternate routes, so an alternate can go around it.
+function makeDemoAlert(routes) {
+  const base = routes[0].points;
+  const lo = Math.floor(base.length * 0.15);
+  const hi = Math.ceil(base.length * 0.85);
+  let center = base[Math.floor(base.length / 2)];
+  let h = 0.004; // half-width of the box in degrees (about 0.4 km)
 
-// ---------- Helpers ----------
+  if (routes.length > 1) {
+    let bestDist = -1;
+    for (let i = lo; i < hi; i += 3) {
+      let nearest = Infinity;
+      for (let r = 1; r < routes.length; r++) {
+        const alt = routes[r].points;
+        for (let j = 0; j < alt.length; j += 3) {
+          const d = Math.hypot(base[i][0] - alt[j][0], base[i][1] - alt[j][1]);
+          if (d < nearest) nearest = d;
+        }
+      }
+      if (nearest > bestDist) {
+        bestDist = nearest;
+        center = base[i];
+      }
+    }
+    // Keep the box small enough that the alternates stay outside it
+    h = Math.max(0.0008, Math.min(0.004, bestDist / 2));
+  }
+
+  const [lat, lng] = center;
+  return {
+    id: 'demo-1',
+    type: 'Feature',
+    geometry: {
+      type: 'Polygon',
+      coordinates: [[
+        [lng - h, lat - h],
+        [lng + h, lat - h],
+        [lng + h, lat + h],
+        [lng - h, lat + h],
+        [lng - h, lat - h],
+      ]],
+    },
+    properties: {
+      event: demoEvent,
+      headline: 'DEMO ONLY: not a real alert',
+      areaDesc: 'Demo area on your fastest route',
+    },
+  };
+}
+
+// ---------- Risk helpers ----------
 // Red = warning, orange = watch, yellow = advisory/other
 function alertColor(event) {
   if (event.includes('Warning')) return '#e02424';
@@ -51,6 +90,7 @@ function riskLevel(alerts) {
 }
 const RISK_LABELS = ['Low', 'Moderate', 'High'];
 
+// ---------- Geometry helpers ----------
 // Ray-casting point-in-polygon. point = [lng, lat], ring = [[lng, lat], ...]
 function pointInPolygon(point, ring) {
   let inside = false;
@@ -65,48 +105,91 @@ function pointInPolygon(point, ring) {
   return inside;
 }
 
-// Take ~8 evenly spaced points along the route
-function sampleRoute(route, count = 8) {
+// Outer rings of an alert's shape (NWS uses Polygon or MultiPolygon, or null)
+function geometryRings(geometry) {
+  if (!geometry) return [];
+  if (geometry.type === 'Polygon') return [geometry.coordinates[0]];
+  if (geometry.type === 'MultiPolygon')
+    return geometry.coordinates.map((p) => p[0]);
+  return [];
+}
+
+// Does any point of the route fall inside the alert's shape?
+function alertHitsRoute(alert, route) {
+  return geometryRings(alert.geometry).some((ring) =>
+    route.some(([lat, lng]) => pointInPolygon([lng, lat], ring))
+  );
+}
+
+// Take evenly spaced points along the route (always includes first and last)
+function sampleRoute(route, count = 10) {
   if (route.length <= count) return route;
   const step = (route.length - 1) / (count - 1);
   return Array.from({ length: count }, (_, i) => route[Math.round(i * step)]);
 }
 
-// Ask the NWS for active alerts at each sampled point, keep only flood ones
-async function fetchFloodAlerts(route) {
-  const points = sampleRoute(route);
+// ---------- Live NWS data ----------
+async function fetchPointAlerts(lat, lng) {
+  // NWS requires 4 decimal places or fewer
+  const url = `https://api.weather.gov/alerts/active?point=${lat.toFixed(4)},${lng.toFixed(4)}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`NWS returned ${res.status}`);
+  const data = await res.json();
+  return (data.features || []).filter(
+    (f) => f.properties.event && f.properties.event.includes('Flood')
+  );
+}
 
-  const results = await Promise.all(
-    points.map(async ([lat, lng]) => {
-      try {
-        const url = `https://api.weather.gov/alerts/active?point=${lat.toFixed(4)},${lng.toFixed(4)}`;
-        const res = await fetch(url);
-        if (!res.ok) return [];
-        const data = await res.json();
-        return data.features || [];
-      } catch {
-        return [];
-      }
+// Returns one array of flood alerts per route.
+// 1) Ask the NWS about sampled points on each route (catches county-wide alerts)
+// 2) Check every alert shape against every point of every route
+//    (catches thin shapes that fall between sample points)
+async function alertsForRoutes(routeList) {
+  const cache = new Map();
+  let failed = 0;
+  let total = 0;
+
+  const lookup = (lat, lng) => {
+    const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+    if (!cache.has(key)) {
+      total += 1;
+      cache.set(
+        key,
+        fetchPointAlerts(lat, lng).catch(() => {
+          failed += 1;
+          return [];
+        })
+      );
+    }
+    return cache.get(key);
+  };
+
+  const perRoute = await Promise.all(
+    routeList.map(async (r) => {
+      const lists = await Promise.all(
+        sampleRoute(r.points).map(([lat, lng]) => lookup(lat, lng))
+      );
+      const byId = new Map();
+      lists.flat().forEach((f) => byId.set(f.id, f));
+      return byId;
     })
   );
 
-  const byId = new Map();
-  results.flat().forEach((f) => {
-    if (f.properties.event && f.properties.event.includes('Flood')) {
-      byId.set(f.id, f);
-    }
-  });
-  return [...byId.values()];
-}
-
-// Alerts affecting one route (uses the fake alert in demo mode)
-async function alertsForRoute(route) {
-  if (DEMO) {
-    const ring = demoAlert.geometry.coordinates[0];
-    const hit = route.some(([lat, lng]) => pointInPolygon([lng, lat], ring));
-    return hit ? [demoAlert] : [];
+  if (total > 0 && failed === total) {
+    throw new Error('Could not reach the NWS');
   }
-  return fetchFloodAlerts(route);
+
+  const everyAlert = new Map();
+  perRoute.forEach((m) => m.forEach((v, k) => everyAlert.set(k, v)));
+  routeList.forEach((r, i) => {
+    everyAlert.forEach((alert, id) => {
+      if (!perRoute[i].has(id) && alertHitsRoute(alert, r.points)) {
+        perRoute[i].set(id, alert);
+      }
+    });
+  });
+
+  return perRoute.map((m) => [...m.values()]);
 }
 
 function App() {
@@ -122,6 +205,7 @@ function App() {
   const [routes, setRoutes] = useState([]); // [{ points, duration, distance }]
   const [activeIndex, setActiveIndex] = useState(0);
   const [alertsByRoute, setAlertsByRoute] = useState([]); // one alerts array per route
+  const [alertError, setAlertError] = useState(false);
 
   useEffect(() => {
     if (navigator.geolocation) {
@@ -144,37 +228,64 @@ function App() {
     }
   }, []);
 
-  // Whenever new routes arrive, check every one against live alerts
+  // Whenever new routes arrive, check every one of them for flood alerts
   useEffect(() => {
     setAlertsByRoute([]);
+    setAlertError(false);
     if (routes.length === 0) return;
     let cancelled = false;
-    Promise.all(routes.map((r) => alertsForRoute(r.points))).then((res) => {
-      if (!cancelled) setAlertsByRoute(res);
-    });
+
+    let check;
+    if (DEMO) {
+      const demo = makeDemoAlert(routes);
+      const ring = demo.geometry.coordinates[0];
+      check = Promise.resolve(
+        routes.map((r) =>
+          r.points.some(([lat, lng]) => pointInPolygon([lng, lat], ring))
+            ? [demo]
+            : []
+        )
+      );
+    } else {
+      check = alertsForRoutes(routes);
+    }
+
+    check
+      .then((res) => {
+        if (!cancelled) setAlertsByRoute(res);
+      })
+      .catch(() => {
+        if (!cancelled) setAlertError(true);
+      });
+
     return () => {
       cancelled = true;
     };
   }, [routes]);
 
   async function handleSearch() {
-    const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
-      destinationText
-    )}, Houston, TX`;
-    const response = await fetch(url);
-    const results = await response.json();
+    if (!destinationText.trim()) return;
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
+        destinationText
+      )}, Houston, TX`;
+      const response = await fetch(url);
+      const results = await response.json();
 
-    if (results.length === 0) {
-      alert('Could not find that location. Try being more specific.');
-      return;
-    }
+      if (results.length === 0) {
+        alert('Could not find that location. Try being more specific.');
+        return;
+      }
 
-    const lat = parseFloat(results[0].lat);
-    const lon = parseFloat(results[0].lon);
-    setDestinationPin([lat, lon]);
+      const lat = parseFloat(results[0].lat);
+      const lon = parseFloat(results[0].lon);
+      setDestinationPin([lat, lon]);
 
-    if (userLocation) {
-      await getRoute(userLocation, [lat, lon]);
+      if (userLocation) {
+        await getRoute(userLocation, [lat, lon]);
+      }
+    } catch (err) {
+      alert('Something went wrong while searching. Please try again.');
     }
   }
 
@@ -204,25 +315,20 @@ function App() {
   const floodAlerts = alertsReady ? alertsByRoute[activeIndex] : [];
   const risk = riskLevel(floodAlerts);
 
-  // Find the best alternative that has LOWER risk than the current route
+  // Every distinct alert across all routes (so the map shows what a route is avoiding)
+  const allAlerts = alertsReady
+    ? [...new Map(alertsByRoute.flat().map((a) => [a.id, a])).values()]
+    : [];
+  const anyRisk = allAlerts.length > 0;
+
+  // Safer alternative: lower risk than the current route, then fastest
   let saferIndex = -1;
   if (alertsReady && risk > 0) {
-    routes.forEach((r, i) => {
-      if (i === activeIndex) return;
-      const r2 = riskLevel(alertsByRoute[i]);
-      if (r2 >= risk) return;
-      if (saferIndex === -1) {
-        saferIndex = i;
-        return;
-      }
-      const best = riskLevel(alertsByRoute[saferIndex]);
-      if (
-        r2 < best ||
-        (r2 === best && r.duration < routes[saferIndex].duration)
-      ) {
-        saferIndex = i;
-      }
-    });
+    const candidates = routes
+      .map((r, i) => ({ i, risk: riskLevel(alertsByRoute[i]), time: r.duration }))
+      .filter((c) => c.i !== activeIndex && c.risk < risk)
+      .sort((a, b) => a.risk - b.risk || a.time - b.time);
+    if (candidates.length > 0) saferIndex = candidates[0].i;
   }
   const extraMinutes =
     saferIndex !== -1
@@ -269,6 +375,9 @@ function App() {
           placeholder="Type a destination in Houston..."
           value={destinationText}
           onChange={(e) => setDestinationText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') handleSearch();
+          }}
           style={{ flex: 1, padding: '8px', fontSize: '16px' }}
         />
         <button
@@ -303,11 +412,24 @@ function App() {
         <span style={{ opacity: 0.8 }}>
           Live data from the National Weather Service (api.weather.gov)
         </span>
+        {DEMO && (
+          <span style={{ color: '#fbbf24' }}>
+            DEMO MODE: simulated alert, not real data
+          </span>
+        )}
       </div>
 
-      {routePoints && !alertsReady && (
+      {routePoints && !alertsReady && !alertError && (
         <div style={{ padding: '10px', background: '#374151', color: '#fff', fontSize: '15px' }}>
           Checking live flood alerts for your route(s)...
+        </div>
+      )}
+
+      {routePoints && alertError && (
+        <div style={{ padding: '10px', background: '#374151', color: '#fff', fontSize: '15px' }}>
+          Could not reach the National Weather Service, so flood alerts could
+          not be checked. This does not mean the route is clear. Check current
+          conditions before you go.
         </div>
       )}
 
@@ -390,24 +512,26 @@ function App() {
           <Marker position={userLocation} />
           {destinationPin && <Marker position={destinationPin} />}
 
-          {/* Alternate routes: gray dashed, click to switch */}
-          {routes.map((r, i) =>
-            i === activeIndex ? null : (
-              <Polyline
-                key={`alt-${i}`}
-                positions={r.points}
-                pathOptions={{ color: '#6b7280', weight: 5, dashArray: '8 8' }}
-                eventHandlers={{ click: () => setActiveIndex(i) }}
-              />
-            )
-          )}
+          {/* Alternate routes: gray dashed, shown only when some route has an alert */}
+          {anyRisk &&
+            routes.map((r, i) =>
+              i === activeIndex ? null : (
+                <Polyline
+                  key={`alt-${i}`}
+                  positions={r.points}
+                  pathOptions={{ color: '#6b7280', weight: 5, dashArray: '8 8' }}
+                  eventHandlers={{ click: () => setActiveIndex(i) }}
+                />
+              )
+            )}
 
           {/* Active route on top */}
           {routePoints && (
             <Polyline positions={routePoints} color="blue" weight={5} />
           )}
 
-          {floodAlerts
+          {/* Alert areas, colored by severity */}
+          {allAlerts
             .filter((a) => a.geometry)
             .map((a) => (
               <GeoJSON
