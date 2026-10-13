@@ -289,49 +289,15 @@ const liveRisk = hasWarning ? 'High' : floodAlerts.length > 0 ? 'Moderate' : 'Lo
   </div>
 )}
       
-      <div style={{ flex: 1 }}>
-      <MapContainer
-  center={userLocation}
-  zoom={12}
-  minZoom={10}
-  maxBounds={houstonBounds}
-  maxBoundsViscosity={1.0}
-  style={{ height: '100%', width: '100%' }}
->
-  <TileLayer
-    url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-    attribution="&copy; OpenStreetMap contributors"
-  />
-  <Marker position={userLocation} />
-  {destinationPin && <Marker position={destinationPin} />}
-  {routePoints && (
-    <Polyline positions={routePoints} color="blue" weight={5} />
-  )}
-
-  {routePoints && harveyMarks.map((m) => (
-    <CircleMarker ...>
-      ...
-    </CircleMarker>
-  ))}
-
-  {/* NEW: live NWS alert areas */}
-  {floodAlerts
-    .filter((a) => a.geometry)
-    .map((a) => (
-      <GeoJSON
-        key={a.id}
-        data={a}
-        pathOptions={{ color: '#2563eb', weight: 2, fillOpacity: 0.15 }}
-      >
-        <Popup>
-          <strong>{a.properties.event}</strong>
-          <br />
-          {a.properties.areaDesc}
-        </Popup>
-      </GeoJSON>
-    ))}
-</MapContainer>
-        
+           <div style={{ flex: 1 }}>
+        <MapContainer
+          center={userLocation}
+          zoom={12}
+          minZoom={10}
+          maxBounds={houstonBounds}
+          maxBoundsViscosity={1.0}
+          style={{ height: '100%', width: '100%' }}
+        >
           <TileLayer
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             attribution="&copy; OpenStreetMap contributors"
@@ -341,23 +307,39 @@ const liveRisk = hasWarning ? 'High' : floodAlerts.length > 0 ? 'Moderate' : 'Lo
           {routePoints && (
             <Polyline positions={routePoints} color="blue" weight={5} />
           )}
-         
-         {routePoints && harveyMarks.map((m) => (
-  <CircleMarker
-    key={m.id}
-    center={[m.lat, m.lng]}
-    radius={7}
-    pathOptions={{ color: harveyColor(m.heightAboveGround) }}
-  >
-    <Popup>
-      <strong>Harvey high-water mark</strong>
-      <br />
-      {m.place}
-      <br />
-      Water height above ground: {m.heightAboveGround} ft
-    </Popup>
-  </CircleMarker>
-))}
+
+          {routePoints && harveyMarks.map((m) => (
+            <CircleMarker
+              key={m.id}
+              center={[m.lat, m.lng]}
+              radius={7}
+              pathOptions={{ color: harveyColor(m.heightAboveGround) }}
+            >
+              <Popup>
+                <strong>Harvey high-water mark</strong>
+                <br />
+                {m.place}
+                <br />
+                Water height above ground: {m.heightAboveGround} ft
+              </Popup>
+            </CircleMarker>
+          ))}
+
+          {floodAlerts
+            .filter((a) => a.geometry)
+            .map((a) => (
+              <GeoJSON
+                key={a.id}
+                data={a}
+                pathOptions={{ color: '#2563eb', weight: 2, fillOpacity: 0.15 }}
+              >
+                <Popup>
+                  <strong>{a.properties.event}</strong>
+                  <br />
+                  {a.properties.areaDesc}
+                </Popup>
+              </GeoJSON>
+            ))}
         </MapContainer>
       </div>
     </div>
