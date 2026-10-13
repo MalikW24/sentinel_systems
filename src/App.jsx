@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { MapContainer, TileLayer, Marker, Polyline, Popup, CircleMarker } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Polyline, Popup, CircleMarker, GeoJSON } from 'react-leaflet';
 import { harveyMarks } from './harveyData';
 import 'leaflet/dist/leaflet.css';
 import './App.css';
@@ -37,6 +37,42 @@ function distanceToRouteMeters(point, route) {
   return best;
 }
 
+// Take ~8 evenly spaced points along the route
+function sampleRoute(route, count = 8) {
+  if (route.length <= count) return route;
+  const step = (route.length - 1) / (count - 1);
+  return Array.from({ length: count }, (_, i) => route[Math.round(i * step)]);
+}
+
+// Ask the NWS for active alerts at each sampled point, keep only flood ones
+async function fetchFloodAlerts(route) {
+  const points = sampleRoute(route);
+
+  const results = await Promise.all(
+    points.map(async ([lat, lng]) => {
+      try {
+        // NWS requires 4 decimal places or fewer
+        const url = `https://api.weather.gov/alerts/active?point=${lat.toFixed(4)},${lng.toFixed(4)}`;
+        const res = await fetch(url);
+        if (!res.ok) return [];
+        const data = await res.json();
+        return data.features || [];
+      } catch {
+        return [];
+      }
+    })
+  );
+
+  // Remove duplicates (same alert covers several points) and keep flood events
+  const byId = new Map();
+  results.flat().forEach((f) => {
+    if (f.properties.event && f.properties.event.includes('Flood')) {
+      byId.set(f.id, f);
+    }
+  });
+  return [...byId.values()];
+}
+
 function App() {
   const houstonCenter = [29.7604, -95.3698];
   const houstonBounds = [
@@ -48,6 +84,7 @@ function App() {
   const [destinationText, setDestinationText] = useState('');
   const [destinationPin, setDestinationPin] = useState(null);
   const [routePoints, setRoutePoints] = useState(null);
+  const [floodAlerts, setFloodAlerts] = useState([]);
 
  function harveyColor(feet) {
   if (feet >= 3) return '#e02424';  // red: deep water
@@ -75,6 +112,14 @@ function App() {
     }
   }, []);
 
+  useEffect(() => {
+  if (!routePoints) {
+    setFloodAlerts([]);
+    return;
+  }
+  fetchFloodAlerts(routePoints).then(setFloodAlerts);
+}, [routePoints]);
+  
   async function handleSearch() {
     const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
       destinationText
@@ -108,6 +153,8 @@ const deepest =
     ? Math.max(...nearbyMarks.map((m) => m.heightAboveGround))
     : 0;
 const riskLabel = deepest >= 3 ? 'High' : deepest >= 1 ? 'Moderate' : 'Low';
+const hasWarning = floodAlerts.some((a) => a.properties.event.includes('Warning'));
+const liveRisk = hasWarning ? 'High' : floodAlerts.length > 0 ? 'Moderate' : 'Low';
   
   async function getRoute(start, end) {
     const url = `https://router.project-osrm.org/route/v1/driving/${start[1]},${start[0]};${end[1]},${end[0]}?overview=full&geometries=geojson`;
@@ -189,6 +236,37 @@ const riskLabel = deepest >= 3 ? 'High' : deepest >= 1 ? 'Moderate' : 'Low';
   <div
     style={{
       padding: '10px',
+      background: floodAlerts.length > 0 ? '#1e3a8a' : '#14532d',
+      color: '#fff',
+      fontSize: '15px',
+    }}
+  >
+    {floodAlerts.length > 0 ? (
+      <>
+        <strong>🔴 Live NWS alert:</strong> {floodAlerts.length} active flood
+        alert{floodAlerts.length === 1 ? '' : 's'} along your route. Risk:{' '}
+        {liveRisk}.
+        <ul style={{ margin: '6px 0 0', paddingLeft: '20px' }}>
+          {floodAlerts.map((a) => (
+            <li key={a.id}>
+              <strong>{a.properties.event}</strong>: {a.properties.headline}
+            </li>
+          ))}
+        </ul>
+      </>
+    ) : (
+      <>
+        No active NWS flood alerts along this route right now. This does not
+        guarantee the roads are clear.
+      </>
+    )}
+  </div>
+)}
+      
+{routePoints && (
+  <div
+    style={{
+      padding: '10px',
       background: nearbyMarks.length > 0 ? '#7f1d1d' : '#14532d',
       color: '#fff',
       fontSize: '15px',
@@ -212,14 +290,48 @@ const riskLabel = deepest >= 3 ? 'High' : deepest >= 1 ? 'Moderate' : 'Low';
 )}
       
       <div style={{ flex: 1 }}>
-       <MapContainer
-          center={userLocation}
-          zoom={12}
-          minZoom={10}
-          maxBounds={houstonBounds}
-          maxBoundsViscosity={1.0}
-          style={{ height: '100%', width: '100%' }}
-        >
+      <MapContainer
+  center={userLocation}
+  zoom={12}
+  minZoom={10}
+  maxBounds={houstonBounds}
+  maxBoundsViscosity={1.0}
+  style={{ height: '100%', width: '100%' }}
+>
+  <TileLayer
+    url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+    attribution="&copy; OpenStreetMap contributors"
+  />
+  <Marker position={userLocation} />
+  {destinationPin && <Marker position={destinationPin} />}
+  {routePoints && (
+    <Polyline positions={routePoints} color="blue" weight={5} />
+  )}
+
+  {routePoints && harveyMarks.map((m) => (
+    <CircleMarker ...>
+      ...
+    </CircleMarker>
+  ))}
+
+  {/* NEW: live NWS alert areas */}
+  {floodAlerts
+    .filter((a) => a.geometry)
+    .map((a) => (
+      <GeoJSON
+        key={a.id}
+        data={a}
+        pathOptions={{ color: '#2563eb', weight: 2, fillOpacity: 0.15 }}
+      >
+        <Popup>
+          <strong>{a.properties.event}</strong>
+          <br />
+          {a.properties.areaDesc}
+        </Popup>
+      </GeoJSON>
+    ))}
+</MapContainer>
+        
           <TileLayer
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             attribution="&copy; OpenStreetMap contributors"
