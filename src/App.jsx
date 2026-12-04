@@ -3,7 +3,7 @@ import { MapContainer, TileLayer, Marker, Polyline, Popup, GeoJSON, CircleMarker
 import 'leaflet/dist/leaflet.css';
 import './App.css';
 import PlaceSearchBox from './PlaceSearchBox.jsx';
-import { fetchReports, submitReport } from './reports.js';
+import { fetchReports, submitReport, REPORTS_ENABLED } from './reports.js';
 import L from 'leaflet';
 import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
 import markerIcon from 'leaflet/dist/images/marker-icon.png';
@@ -132,6 +132,10 @@ function sampleRoute(route, count = 10) {
 
 // ---------- Community reports ----------
 const REPORT_RADIUS_M = 150; // a report counts if it's this close to the route
+const CONFIRM_RADIUS_M = 200; // reports this close together count as one cluster
+const CONFIRM_COUNT = 3; // reports needed in a cluster before it shows for everyone
+const COOLDOWN_MS = 10 * 60 * 1000; // one report per device every 10 minutes
+const COOLDOWN_KEY = 'lastReportAt';
 
 // Haversine: distance in meters between two [lat, lng] points
 function distanceMeters([lat1, lng1], [lat2, lng2]) {
@@ -149,6 +153,17 @@ function distanceMeters([lat1, lng1], [lat2, lng2]) {
 function reportsNearRoute(reports, points) {
   return reports.filter((rep) =>
     points.some((p) => distanceMeters(p, [rep.lat, rep.lng]) <= REPORT_RADIUS_M)
+  );
+}
+
+// Keep a report only if enough reports (including itself) are close by
+function confirmedReports(reports) {
+  return reports.filter(
+    (r) =>
+      reports.filter(
+        (o) =>
+          distanceMeters([r.lat, r.lng], [o.lat, o.lng]) <= CONFIRM_RADIUS_M
+      ).length >= CONFIRM_COUNT
   );
 }
 
@@ -251,6 +266,8 @@ function App() {
   const [reports, setReports] = useState([]);
   const [reportMode, setReportMode] = useState(false); // waiting for a map tap
   const [pendingPin, setPendingPin] = useState(null); // tapped, waiting for severity
+  const [showReports, setShowReports] = useState(true); // user toggle
+  const [reportNotice, setReportNotice] = useState(''); // message after sending
 
   useEffect(() => {
     if (navigator.geolocation) {
@@ -310,6 +327,7 @@ function App() {
 
   // Load community reports now, then refresh every minute
   useEffect(() => {
+    if (!REPORTS_ENABLED) return;
     let cancelled = false;
     const load = () =>
       fetchReports()
@@ -327,9 +345,34 @@ function App() {
 
   async function sendReport(severity) {
     if (!pendingPin) return;
+
+    // Cooldown: one report per device every 10 minutes
+    try {
+      const last = Number(localStorage.getItem(COOLDOWN_KEY) || 0);
+      const waitMs = COOLDOWN_MS - (Date.now() - last);
+      if (waitMs > 0) {
+        alert(
+          `Please wait ${Math.ceil(waitMs / 60000)} more minute(s) before sending another report.`
+        );
+        setPendingPin(null);
+        return;
+      }
+    } catch (e) {
+      // storage unavailable: skip the cooldown check
+    }
+
     try {
       await submitReport(pendingPin[0], pendingPin[1], severity);
+      try {
+        localStorage.setItem(COOLDOWN_KEY, String(Date.now()));
+      } catch (e) {
+        // ignore
+      }
       setPendingPin(null);
+      setReportNotice(
+        `Thanks! Reports show on the map once ${CONFIRM_COUNT} people nearby confirm them.`
+      );
+      setTimeout(() => setReportNotice(''), 8000);
       setReports(await fetchReports());
     } catch (err) {
       alert('Could not send your report. Please try again.');
@@ -399,9 +442,14 @@ function App() {
   const floodAlerts = alertsReady ? alertsByRoute[activeIndex] : [];
 
   // Community reports near each route, and combined risk per route
+  // Only confirmed clusters count, and only if the user has reports turned on
+  const visibleReports = useMemo(
+    () => (REPORTS_ENABLED && showReports ? confirmedReports(reports) : []),
+    [reports, showReports]
+  );
   const nearbyByRoute = useMemo(
-    () => routes.map((r) => reportsNearRoute(reports, r.points)),
-    [routes, reports]
+    () => routes.map((r) => reportsNearRoute(visibleReports, r.points)),
+    [routes, visibleReports]
   );
   const riskByRoute = routes.map((_, i) =>
     Math.max(
@@ -481,16 +529,43 @@ function App() {
         >
           Search
         </button>
-        <button
-          onClick={() => {
-            setReportMode(true);
-            setPendingPin(null);
-          }}
-          style={{ padding: '8px 16px', fontSize: '16px' }}
-        >
-          Report flooding
-        </button>
+        {REPORTS_ENABLED && (
+          <>
+            <button
+              onClick={() => {
+                setReportMode(true);
+                setPendingPin(null);
+              }}
+              style={{ padding: '8px 16px', fontSize: '16px' }}
+            >
+              Report flooding
+            </button>
+            <label
+              style={{
+                color: '#eee',
+                fontSize: '14px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={showReports}
+                onChange={(e) => setShowReports(e.target.checked)}
+              />
+              Community reports
+            </label>
+          </>
+        )}
       </div>
+
+      {reportNotice && (
+        <div style={{ padding: '10px', background: '#166534', color: '#fff', fontSize: '15px' }}>
+          {reportNotice}
+        </div>
+      )}
 
       <div
         style={{
@@ -651,7 +726,7 @@ function App() {
             }}
           />
           {pendingPin && <Marker position={pendingPin} />}
-          {reports.map((r) => (
+          {visibleReports.map((r) => (
             <CircleMarker
               key={r.id}
               center={[r.lat, r.lng]}
