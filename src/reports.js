@@ -5,7 +5,9 @@ const MAX_AGE_MS = 3 * 60 * 60 * 1000; // reports expire after 3 hours
 
 const headers = {
   apikey: SB_KEY,
-  Authorization: `Bearer ${SB_KEY}`,
+  ...(SB_KEY && SB_KEY.startsWith('eyJ')
+    ? { Authorization: `Bearer ${SB_KEY}` }
+    : {}),
   'Content-Type': 'application/json',
 };
 
