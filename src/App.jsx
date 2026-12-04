@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { MapContainer, TileLayer, Marker, Polyline, Popup, GeoJSON } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import './App.css';
+import PlaceSearchBox from './PlaceSearchBox.jsx';
 import L from 'leaflet';
 import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
 import markerIcon from 'leaflet/dist/images/marker-icon.png';
@@ -289,6 +290,17 @@ function App() {
     }
   }
 
+  // A suggestion was chosen: its location is already known, so skip the address lookup.
+  async function handlePickPlace(place) {
+    setDestinationText(place.label);
+    setDestinationPin([place.lat, place.lng]);
+    try {
+      if (userLocation) await getRoute(userLocation, [place.lat, place.lng]);
+    } catch (err) {
+      alert('Something went wrong while finding a route. Please try again.');
+    }
+  }
+
   async function getRoute(start, end) {
     const url = `https://router.project-osrm.org/route/v1/driving/${start[1]},${start[0]};${end[1]},${end[0]}?overview=full&geometries=geojson&alternatives=true`;
 
@@ -370,15 +382,12 @@ function App() {
           gap: '8px',
         }}
       >
-        <input
-          type="text"
+        <PlaceSearchBox
           placeholder="Type a destination in Houston..."
           value={destinationText}
-          onChange={(e) => setDestinationText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') handleSearch();
-          }}
-          style={{ flex: 1, padding: '8px', fontSize: '16px' }}
+          onChange={setDestinationText}
+          onSubmit={handleSearch}
+          onPick={handlePickPlace}
         />
         <button
           onClick={handleSearch}
@@ -555,5 +564,7 @@ function App() {
     </div>
   );
 }
+
+export default App;
 
 export default App;
