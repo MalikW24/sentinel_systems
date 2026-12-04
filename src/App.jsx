@@ -1,9 +1,9 @@
 import { useState, useEffect, useMemo } from 'react';
 import { MapContainer, TileLayer, Marker, Polyline, Popup, GeoJSON, CircleMarker, useMapEvents } from 'react-leaflet';
-import { fetchReports, submitReport } from './reports.js';
 import 'leaflet/dist/leaflet.css';
 import './App.css';
 import PlaceSearchBox from './PlaceSearchBox.jsx';
+import { fetchReports, submitReport } from './reports.js';
 import L from 'leaflet';
 import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
 import markerIcon from 'leaflet/dist/images/marker-icon.png';
@@ -130,6 +130,46 @@ function sampleRoute(route, count = 10) {
   return Array.from({ length: count }, (_, i) => route[Math.round(i * step)]);
 }
 
+// ---------- Community reports ----------
+const REPORT_RADIUS_M = 150; // a report counts if it's this close to the route
+
+// Haversine: distance in meters between two [lat, lng] points
+function distanceMeters([lat1, lng1], [lat2, lng2]) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+// Reports within REPORT_RADIUS_M of any point on the route
+function reportsNearRoute(reports, points) {
+  return reports.filter((rep) =>
+    points.some((p) => distanceMeters(p, [rep.lat, rep.lng]) <= REPORT_RADIUS_M)
+  );
+}
+
+// 0 = low, 1 = moderate, 2 = high (same scale as riskLevel)
+// One report alone = moderate. High needs corroboration.
+function communityRisk(nearby) {
+  const impassable = nearby.filter((r) => r.severity === 'impassable').length;
+  if (impassable >= 2 || nearby.length >= 3) return 2;
+  return nearby.length >= 1 ? 1 : 0;
+}
+
+// Invisible component that listens for map clicks (must live inside MapContainer)
+function ReportPicker({ active, onPick }) {
+  useMapEvents({
+    click(e) {
+      if (active) onPick([e.latlng.lat, e.latlng.lng]);
+    },
+  });
+  return null;
+}
+
 // ---------- Live NWS data ----------
 async function fetchPointAlerts(lat, lng) {
   // NWS requires 4 decimal places or fewer
@@ -208,6 +248,9 @@ function App() {
   const [activeIndex, setActiveIndex] = useState(0);
   const [alertsByRoute, setAlertsByRoute] = useState([]); // one alerts array per route
   const [alertError, setAlertError] = useState(false);
+  const [reports, setReports] = useState([]);
+  const [reportMode, setReportMode] = useState(false); // waiting for a map tap
+  const [pendingPin, setPendingPin] = useState(null); // tapped, waiting for severity
 
   useEffect(() => {
     if (navigator.geolocation) {
@@ -264,6 +307,34 @@ function App() {
       cancelled = true;
     };
   }, [routes]);
+
+  // Load community reports now, then refresh every minute
+  useEffect(() => {
+    let cancelled = false;
+    const load = () =>
+      fetchReports()
+        .then((r) => {
+          if (!cancelled) setReports(r);
+        })
+        .catch(() => {}); // if it fails, just keep the last reports
+    load();
+    const id = setInterval(load, 60000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, []);
+
+  async function sendReport(severity) {
+    if (!pendingPin) return;
+    try {
+      await submitReport(pendingPin[0], pendingPin[1], severity);
+      setPendingPin(null);
+      setReports(await fetchReports());
+    } catch (err) {
+      alert('Could not send your report. Please try again.');
+    }
+  }
 
   async function handleSearch() {
     if (!destinationText.trim()) return;
@@ -326,19 +397,33 @@ function App() {
   const alertsReady =
     routes.length > 0 && alertsByRoute.length === routes.length;
   const floodAlerts = alertsReady ? alertsByRoute[activeIndex] : [];
-  const risk = riskLevel(floodAlerts);
+
+  // Community reports near each route, and combined risk per route
+  const nearbyByRoute = useMemo(
+    () => routes.map((r) => reportsNearRoute(reports, r.points)),
+    [routes, reports]
+  );
+  const riskByRoute = routes.map((_, i) =>
+    Math.max(
+      alertsReady ? riskLevel(alertsByRoute[i]) : 0,
+      communityRisk(nearbyByRoute[i])
+    )
+  );
+  const nearbyReports = nearbyByRoute[activeIndex] ?? [];
+  const risk = riskByRoute[activeIndex] ?? 0;
 
   // Every distinct alert across all routes (so the map shows what a route is avoiding)
   const allAlerts = alertsReady
     ? [...new Map(alertsByRoute.flat().map((a) => [a.id, a])).values()]
     : [];
-  const anyRisk = allAlerts.length > 0;
+  const anyRisk =
+    allAlerts.length > 0 || nearbyByRoute.some((n) => n.length > 0);
 
   // Safer alternative: lower risk than the current route, then fastest
   let saferIndex = -1;
   if (alertsReady && risk > 0) {
     const candidates = routes
-      .map((r, i) => ({ i, risk: riskLevel(alertsByRoute[i]), time: r.duration }))
+      .map((r, i) => ({ i, risk: riskByRoute[i], time: r.duration }))
       .filter((c) => c.i !== activeIndex && c.risk < risk)
       .sort((a, b) => a.risk - b.risk || a.time - b.time);
     if (candidates.length > 0) saferIndex = candidates[0].i;
@@ -396,6 +481,15 @@ function App() {
         >
           Search
         </button>
+        <button
+          onClick={() => {
+            setReportMode(true);
+            setPendingPin(null);
+          }}
+          style={{ padding: '8px 16px', fontSize: '16px' }}
+        >
+          Report flooding
+        </button>
       </div>
 
       <div
@@ -429,6 +523,29 @@ function App() {
         )}
       </div>
 
+      {reportMode && (
+        <div style={{ padding: '10px', background: '#1e40af', color: '#fff', fontSize: '15px' }}>
+          Tap the map where the road is flooded.
+          <button style={buttonStyle} onClick={() => setReportMode(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {pendingPin && (
+        <div style={{ padding: '10px', background: '#1e40af', color: '#fff', fontSize: '15px' }}>
+          How bad is it?
+          <button style={buttonStyle} onClick={() => sendReport('minor')}>
+            Water on road
+          </button>
+          <button style={buttonStyle} onClick={() => sendReport('impassable')}>
+            Impassable
+          </button>
+          <button style={buttonStyle} onClick={() => setPendingPin(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
+
       {routePoints && !alertsReady && !alertError && (
         <div style={{ padding: '10px', background: '#374151', color: '#fff', fontSize: '15px' }}>
           Checking live flood alerts for your route(s)...
@@ -453,11 +570,15 @@ function App() {
             fontSize: '15px',
           }}
         >
-          {floodAlerts.length > 0 ? (
+          {floodAlerts.length > 0 || nearbyReports.length > 0 ? (
             <>
-              <strong>⚠ Live NWS alert:</strong> {floodAlerts.length} active
-              flood alert{floodAlerts.length === 1 ? '' : 's'} along this
-              route. Risk: {RISK_LABELS[risk]}.
+              <strong>⚠ Flood risk: {RISK_LABELS[risk]}.</strong>{' '}
+              {floodAlerts.length} NWS alert
+              {floodAlerts.length === 1 ? '' : 's'} and {nearbyReports.length}{' '}
+              community report{nearbyReports.length === 1 ? '' : 's'} along
+              this route (
+              {nearbyReports.filter((r) => r.severity === 'impassable').length}{' '}
+              marked impassable).
               <ul style={{ margin: '6px 0 0', paddingLeft: '20px' }}>
                 {floodAlerts.map((a) => (
                   <li key={a.id}>
@@ -479,7 +600,7 @@ function App() {
                       : extraMinutes < 0
                       ? `${Math.abs(extraMinutes)} min faster`
                       : 'same time'}
-                    , risk: {RISK_LABELS[riskLevel(alertsByRoute[saferIndex])]})
+                    , risk: {RISK_LABELS[riskByRoute[saferIndex]]})
                   </button>
                 </div>
               ) : (
@@ -521,6 +642,34 @@ function App() {
           />
           <Marker position={userLocation} />
           {destinationPin && <Marker position={destinationPin} />}
+
+          <ReportPicker
+            active={reportMode}
+            onPick={(pos) => {
+              setPendingPin(pos);
+              setReportMode(false);
+            }}
+          />
+          {pendingPin && <Marker position={pendingPin} />}
+          {reports.map((r) => (
+            <CircleMarker
+              key={r.id}
+              center={[r.lat, r.lng]}
+              radius={9}
+              pathOptions={{
+                color: r.severity === 'impassable' ? '#e02424' : '#eab308',
+                fillOpacity: 0.6,
+              }}
+            >
+              <Popup>
+                Community report:{' '}
+                {r.severity === 'impassable' ? 'impassable' : 'water on road'}
+                <br />
+                {Math.round((Date.now() - new Date(r.created_at)) / 60000)} min
+                ago
+              </Popup>
+            </CircleMarker>
+          ))}
 
           {/* Alternate routes: gray dashed, shown only when some route has an alert */}
           {anyRisk &&
