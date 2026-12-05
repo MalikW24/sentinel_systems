@@ -23,7 +23,6 @@ import SafetyGuidance from './components/SafetyGuidance.jsx';
 import MapLongPress from './components/MapLongPress.jsx';
 import { scoreRoute } from './risk/scoreRoute.js';
 import { guidanceFor } from './risk/safetyGuidance.js';
-import { FLOOD_POINTS } from './data/floodPoints.js';
 import { SAMPLE_FLOOD_POINTS } from './data/sampleFloodPoints.js';
 import { HOUSTON_AREA, reverseGeocode, searchAddress, suggestPlaces } from './geo/places.js';
 import {
@@ -47,12 +46,13 @@ L.Icon.Default.mergeOptions({
   shadowUrl: markerShadow,
 });
 
-// Flood points behind the 0-100 score. By default these are the real Hurricane Harvey
-// high-water marks. Add ?samplePoints=1 to the URL to use made-up test points
-// along central Houston roads instead (handy for demos and testing).
+// Flood points behind the 0-100 score. By default there are none, so the site
+// only uses live NWS alerts and community reports. Add ?samplePoints=1 to the URL
+// to use made-up test points along central Houston roads instead, to demo
+// low, moderate and high risk.
 const USE_SAMPLE_POINTS =
   new URLSearchParams(window.location.search).get('samplePoints') === '1';
-const FLOODS = USE_SAMPLE_POINTS ? SAMPLE_FLOOD_POINTS : FLOOD_POINTS;
+const FLOODS = USE_SAMPLE_POINTS ? SAMPLE_FLOOD_POINTS : [];
 
 const HOUSTON_CENTER = [29.7604, -95.3698];
 // The map can't be dragged outside the area the place search covers.
@@ -767,14 +767,16 @@ function App() {
             </label>
           </>
         )}
-        <label style={checkLabelStyle}>
-          <input
-            type="checkbox"
-            checked={showFloodPoints}
-            onChange={(e) => setShowFloodPoints(e.target.checked)}
-          />
-          {USE_SAMPLE_POINTS ? 'Sample flood points' : 'Harvey flood points'}
-        </label>
+        {USE_SAMPLE_POINTS && (
+          <label style={checkLabelStyle}>
+            <input
+              type="checkbox"
+              checked={showFloodPoints}
+              onChange={(e) => setShowFloodPoints(e.target.checked)}
+            />
+            Sample flood points
+          </label>
+        )}
         <span>
           <span style={{ color: '#e02424' }}>■</span> Flood Warning
         </span>
@@ -785,7 +787,9 @@ function App() {
           <span style={{ color: '#eab308' }}>■</span> Advisory
         </span>
         <span style={{ opacity: 0.8 }}>
-          Alerts: live from the National Weather Service. Route line: historical flood score.
+          {USE_SAMPLE_POINTS
+            ? 'Alerts: live from the National Weather Service. Route line: sample flood score.'
+            : 'Alerts: live from the National Weather Service.'}
         </span>
         {DEMO && (
           <span style={{ color: '#fbbf24' }}>
@@ -907,7 +911,7 @@ function App() {
                   note={
                     USE_SAMPLE_POINTS
                       ? 'Sample flood points (made-up test data, not real flooding).'
-                      : 'Historical score from Hurricane Harvey (2017) high-water marks. It is not a live flood measurement.'
+                      : 'No flood-point data is loaded. Live alerts and community reports are checked separately.'
                   }
                 />
               </div>
@@ -956,7 +960,7 @@ function App() {
                 pathOptions={{ color: '#0e7490', fillColor: '#22d3ee', fillOpacity: 0.7, weight: 1 }}
               >
                 <Tooltip>
-                  {USE_SAMPLE_POINTS ? 'Sample flood point' : 'Harvey 2017'} ·{' '}
+                  {USE_SAMPLE_POINTS ? 'Sample flood point' : 'Flood point'} ·{' '}
                   {point.depthFt ?? '?'} ft deep
                   {point.place ? ` · ${point.place}` : ''}
                 </Tooltip>
