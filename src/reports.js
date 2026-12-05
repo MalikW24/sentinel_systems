@@ -1,6 +1,7 @@
 const SB_URL = import.meta.env.VITE_SUPABASE_URL;
 const SB_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
-export const REPORTS_ENABLED = Boolean(SB_URL && SB_KEY);
+export const REPORTS_ENABLED =
+  import.meta.env.VITE_REPORTS_ENABLED !== 'false' && Boolean(SB_URL && SB_KEY);
 const MAX_AGE_MS = 3 * 60 * 60 * 1000; // reports expire after 3 hours
 
 const headers = {
